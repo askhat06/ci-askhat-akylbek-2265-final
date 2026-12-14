@@ -24,6 +24,7 @@ resource "google_compute_subnetwork" "tier" {
   region                   = var.region
   network                  = google_compute_network.vpc.id
   ip_cidr_range            = each.value
+  description              = lookup({ app = "k3s", db = "postgres" }, each.key, null)
   private_ip_google_access = contains(var.private_google_access_tiers, each.key)
 }
 

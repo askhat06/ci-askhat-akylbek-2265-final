@@ -108,7 +108,16 @@ fi
 
 # ---------- 5. cluster config (re-uses an existing data dir) ----------
 if [ ! -f "$CONFDIR/postgresql.conf" ]; then
-  pg_createcluster "$PG_MAJOR" main   # existing data dir (replica / recreated VM) is adopted, not wiped
+  rm -rf -- "${CONFDIR:?}"
+  if [ -f "$DATADIR/PG_VERSION" ]; then
+    # Debian keeps postgresql.conf in /etc: create a fresh cluster for its config, then put the data back.
+    mv "$DATADIR" "$DATADIR.keep"
+    pg_createcluster "$PG_MAJOR" main
+    rm -rf -- "${DATADIR:?}"
+    mv "$DATADIR.keep" "$DATADIR"
+  else
+    pg_createcluster "$PG_MAJOR" main
+  fi
 fi
 
 cat > "$CONFDIR/conf.d/10-platform.conf" <<CONF

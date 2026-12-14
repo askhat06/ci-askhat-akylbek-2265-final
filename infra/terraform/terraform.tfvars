@@ -47,3 +47,5 @@ peak_schedules = {
     description  = "Seating publication 18:00-21:00"
   }
 }
+
+fw_policy_association_name = "ci-askhat-akylbek-2265-db-policy-assoc"
