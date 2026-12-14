@@ -1,0 +1,53 @@
+# Default deny for the namespace, then only what the app needs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: campus
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: campus-app
+  namespace: campus
+spec:
+  podSelector:
+    matchLabels:
+      app: campus-app
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system # Traefik
+        - ipBlock:
+            cidr: 10.92.10.0/24 # kubelet probes from the nodes
+      ports:
+        - port: 8000
+  egress:
+    - to: # DNS
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to: # PostgreSQL VMs
+        - ipBlock:
+            cidr: 10.92.20.0/24
+      ports:
+        - port: 5432
+    - to: # GCE metadata server (service-account token for GCS)
+        - ipBlock:
+            cidr: 169.254.169.254/32
+      ports:
+        - port: 80
+    - to: # Google APIs (storage, iamcredentials) over TLS
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+      ports:
+        - port: 443

@@ -1,0 +1,28 @@
+# The database runs on VMs outside the cluster (variant: self-hosted on VMs).
+# A selector-less Service gives the app a stable name; the EndpointSlice says
+# which VM is the primary. Failover = point it at the other VM (runbook).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: campus
+spec:
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: postgres-primary
+  namespace: campus
+  labels:
+    kubernetes.io/service-name: postgres
+addressType: IPv4
+ports:
+  - name: postgres
+    port: 5432
+    protocol: TCP
+endpoints:
+  - addresses: ["__DB_PRIMARY_IP__"]

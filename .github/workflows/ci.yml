@@ -1,14 +1,28 @@
-# Starting point only: lint + tests. Extending it (build, security scans,
-# push to a registry, deploy, rollback) is part of your project.
+# CI/CD for campus-app on GCP
+#   every push / PR : lint + tests, secret scan, IaC scan, terraform validate, image build + scan
+#   push to main    : push image to Artifact Registry (tag = git SHA) and deploy to k3s,
+#                     automatic rollback if the new pods don't become ready, smoke test
+# No cloud keys anywhere: GitHub's OIDC token is exchanged for a short-lived
+# token of the CI service account (Workload Identity Federation).
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: us-central1-docker.pkg.dev
+  IMAGE: us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID || 'ci-askhat-akylbek-2265' }}/${{ vars.GCP_PROJECT_ID || 'ci-askhat-akylbek-2265' }}-repo/campus-app
+  TRIVY_VERSION: "0.58.1"
 
 jobs:
   test:
@@ -23,3 +37,103 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check . && ruff format --check .
       - run: pytest -q
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # whole history: a secret removed later is still a leak
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  iac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+      - name: terraform fmt + validate (platform + bootstrap)
+        working-directory: infra/terraform
+        run: |
+          terraform fmt -check -recursive
+          for d in . bootstrap; do
+            terraform -chdir="$d" init -backend=false -input=false
+            terraform -chdir="$d" validate
+          done
+      - name: Trivy misconfiguration scan (Terraform + Kubernetes + Dockerfile)
+        run: |
+          # report HIGH+CRITICAL, fail the build on CRITICAL (accepted risks live in .trivyignore)
+          docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:${TRIVY_VERSION} config \
+            --severity HIGH,CRITICAL --exit-code 0 --ignorefile .trivyignore .
+          docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:${TRIVY_VERSION} config \
+            --severity CRITICAL --exit-code 1 --ignorefile .trivyignore .
+
+  build:
+    needs: [test, secrets-scan, iac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: echo "image=${IMAGE}:${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: docker build --pull -t "${{ steps.meta.outputs.image }}" --label "org.opencontainers.image.revision=${GITHUB_SHA}" .
+      - name: Trivy image scan (fail on fixable CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:${TRIVY_VERSION} image \
+            --db-repository public.ecr.aws/aquasecurity/trivy-db:2 \
+            --severity CRITICAL --ignore-unfixed --exit-code 1 "${{ steps.meta.outputs.image }}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:${TRIVY_VERSION} image \
+            --db-repository public.ecr.aws/aquasecurity/trivy-db:2 \
+            --severity HIGH,CRITICAL --exit-code 0 --format table "${{ steps.meta.outputs.image }}"
+      - name: Authenticate to GCP (OIDC -> WIF)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Push to Artifact Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          gcloud auth configure-docker "${REGISTRY}" --quiet
+          docker push "${{ steps.meta.outputs.image }}"
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Deploy (auto-rollback on failed rollout)
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GIT_SHA: ${{ github.sha }}
+        run: bash deploy/deploy.sh "${{ needs.build.outputs.image }}" "${GITHUB_SHA::12}"
+      - name: Smoke test through the load balancer
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          for i in $(seq 1 20); do
+            sha=$(curl -fsSk "${APP_URL}/info" | jq -r .git_sha || true)
+            [ "$sha" = "${GITHUB_SHA}" ] && { echo "serving ${sha}"; exit 0; }
+            sleep 6
+          done
+          echo "new version not served by ${APP_URL}"; exit 1

@@ -2,6 +2,7 @@
 
 import html
 import logging
+import os
 import socket
 import sys
 import time
@@ -40,6 +41,25 @@ class PasswordIn(BaseModel):
     password: str
 
 
+def trace_from_header(value: str | None) -> str | None:
+    """Google's load balancer sends X-Cloud-Trace-Context: TRACE_ID/SPAN_ID;o=1.
+
+    Using the trace id as request_id lets one search in Cloud Logging find the
+    load-balancer log line and the app log line of the same request.
+    """
+    if not value:
+        return None
+    trace_id = value.split("/", 1)[0].strip()
+    return trace_id if trace_id.isalnum() and len(trace_id) <= 64 else None
+
+
+def trace_fields(trace_id: str | None) -> dict:
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT")
+    if not (trace_id and project):
+        return {}
+    return {"logging.googleapis.com/trace": f"projects/{project}/traces/{trace_id}"}
+
+
 def to_out(item: Item) -> ItemOut:
     return ItemOut(
         id=item.id,
@@ -55,7 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     setup_logging(settings.log_level, settings.log_format, settings.secrets)
 
     db = Database(settings.db_url)
-    storage = make_storage(settings.storage_backend, settings.bucket)
+    storage = make_storage(settings.storage_backend, settings.bucket, settings.storage_prefix)
 
     registry = CollectorRegistry()
     requests_total = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"], registry=registry)
@@ -77,7 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def observe(request: Request, call_next):
-        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+        trace_id = trace_from_header(request.headers.get("x-cloud-trace-context"))
+        request_id = request.headers.get("x-request-id") or trace_id or uuid.uuid4().hex[:16]
         start = time.perf_counter()
         status = 500
         try:
@@ -95,6 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "request",
                     extra={
                         "request_id": request_id,
+                        **trace_fields(trace_id),
                         "method": request.method,
                         "path": request.url.path,
                         "status": status,
@@ -192,7 +214,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(413, "file too large (max 10 MB)")
         with db.session() as s:
             item = get_or_404(s, item_id)
-            key = f"items/{item_id}/{uuid.uuid4().hex}"
+            key = f"{settings.storage_prefix}items/{item_id}/{uuid.uuid4().hex}"
             storage.put(key, data, file.content_type or "application/octet-stream")
             item.attachment_key, item.attachment_name = key, file.filename
             item.attachment_type = file.content_type
@@ -210,9 +232,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers = {"content-disposition": f'attachment; filename="{item.attachment_name}"'}
             return Response(data, media_type=item.attachment_type or "application/octet-stream", headers=headers)
 
+    @app.get("/api/items/{item_id}/attachment/url")
+    def attachment_url(item_id: int):
+        """Short-lived direct link to the object (signed URL), so big files skip the API."""
+        with db.session() as s:
+            item = get_or_404(s, item_id)
+            if not item.attachment_key:
+                raise HTTPException(404, "no attachment")
+            url = storage.signed_url(item.attachment_key, settings.signed_url_ttl)
+        if url is None:
+            return {"url": f"/api/items/{item_id}/attachment", "signed": False, "expires_in": None}
+        return {"url": url, "signed": True, "expires_in": settings.signed_url_ttl}
+
     @app.post("/api/admin/check-password")
     def password_policy(body: PasswordIn):
-        return check_password(body.password, settings.password_min_length)
+        return check_password(body.password, settings.password_min_length, settings.password_require_symbol)
 
     return app
 

@@ -5,7 +5,7 @@ import logging
 import sys
 from datetime import UTC, datetime
 
-EXTRA_FIELDS = ("request_id", "method", "path", "status", "duration_ms", "event")
+EXTRA_FIELDS = ("request_id", "method", "path", "status", "duration_ms", "event", "logging.googleapis.com/trace")
 
 
 class JsonFormatter(logging.Formatter):
@@ -13,6 +13,7 @@ class JsonFormatter(logging.Formatter):
         data = {
             "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,
+            "severity": record.levelname,  # Cloud Logging / Ops Agent severity field
             "logger": record.name,
             "msg": record.getMessage(),
         }

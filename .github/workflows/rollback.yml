@@ -1,0 +1,39 @@
+# Manual rollback: either "previous" (kubectl rollout undo) or a specific image tag.
+name: rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag (git SHA, 12 chars) or "previous"'
+        required: true
+        default: previous
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Roll back
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$TAG" = "previous" ]; then
+            gcloud compute ssh "${GCP_PROJECT_ID}-k3s-server" --zone us-central1-a --project "$GCP_PROJECT_ID" \
+              --tunnel-through-iap --quiet --strict-host-key-checking=no \
+              --command 'sudo k3s kubectl -n campus rollout undo deployment/campus-app && sudo k3s kubectl -n campus rollout status deployment/campus-app --timeout=300s'
+          else
+            case "$TAG" in *[!a-f0-9]*) echo "tag must be a hex git SHA"; exit 1;; esac
+            GIT_SHA="$TAG" bash deploy/deploy.sh "us-central1-docker.pkg.dev/${GCP_PROJECT_ID}/${GCP_PROJECT_ID}-repo/campus-app:${TAG}" "$TAG"
+          fi

@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: campus-config
+  namespace: campus
+data:
+  APP_NAME: "Exam seating"
+  APP_OWNER: "Askhat Akylbek"
+  # ${DB_PASSWORD} is filled in by the app from DB_PASSWORD_FILE (URL-encoded)
+  DB_URL: "postgresql+psycopg://app_rw:${DB_PASSWORD}@postgres.campus.svc.cluster.local:5432/campus?sslmode=require"
+  STORAGE_BACKEND: "gcs"
+  BUCKET: "ci-askhat-akylbek-2265-data"
+  STORAGE_PREFIX: "attachments/"
+  SIGNED_URL_TTL: "300"
+  PASSWORD_MIN_LENGTH: "12"
+  PASSWORD_REQUIRE_SYMBOL: "false"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  GOOGLE_CLOUD_PROJECT: "ci-askhat-akylbek-2265"

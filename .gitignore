@@ -15,6 +15,10 @@ data/
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+# the variant values file has no secrets and must be in git (assignment 5.11)
+!infra/terraform/terraform.tfvars
+tfplan
+*.tfplan
 # keys
 *.pem
 *.key

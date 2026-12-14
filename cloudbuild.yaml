@@ -1,0 +1,13 @@
+# Manual image build from Cloud Shell (docker push from Cloud Shell was blocked):
+#   gcloud builds submit --region=us-central1 --config=cloudbuild.yaml \
+#     --service-account=projects/ci-askhat-akylbek-2265/serviceAccounts/ci-askhat-akylbek-2265-build@ci-askhat-akylbek-2265.iam.gserviceaccount.com \
+#     --substitutions=_TAG=$(git rev-parse --short=12 HEAD) .
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "us-central1-docker.pkg.dev/$PROJECT_ID/$PROJECT_ID-repo/campus-app:${_TAG}", "."]
+images:
+  - us-central1-docker.pkg.dev/$PROJECT_ID/$PROJECT_ID-repo/campus-app:${_TAG}
+substitutions:
+  _TAG: manual
+options:
+  logging: CLOUD_LOGGING_ONLY

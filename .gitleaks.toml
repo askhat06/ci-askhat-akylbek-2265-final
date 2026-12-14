@@ -1,0 +1,7 @@
+# gitleaks: default rules + allow the obviously fake keys used by tests.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test fixtures"
+paths = ['''tests/.*''']
